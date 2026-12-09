@@ -67,9 +67,7 @@ let connectionState = 'starting';
 let latestQrAscii = null;
 
 function startHealthServer() {
-  const rawPort = process.env.PORT;
-  if (!rawPort) return null;
-
+  const rawPort = process.env.PORT || '10000';
   const port = Number.parseInt(rawPort, 10);
   if (!Number.isFinite(port) || port <= 0) return null;
 
@@ -95,6 +93,10 @@ function startHealthServer() {
 
     res.writeHead(200, { 'Content-Type': 'text/plain; charset=utf-8' });
     res.end(`WhatsApp Sticker Bot status: ${connectionState}\n`);
+  });
+
+  server.on('error', (err) => {
+    console.error('HTTP health server error:', err.message);
   });
 
   server.listen(port, '0.0.0.0', () => {
