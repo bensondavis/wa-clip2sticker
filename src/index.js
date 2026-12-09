@@ -1,6 +1,7 @@
 'use strict';
 
 const fs = require('fs');
+const http = require('http');
 const path = require('path');
 const pino = require('pino');
 const qrcode = require('qrcode-terminal');
@@ -17,7 +18,9 @@ const { parseStickerCommand } = require('./parser');
 const { processVideoToSticker, processImageToSticker } = require('./media');
 const { sendSoundSticker } = require('./sound-sticker');
 
-const AUTH_DIR = path.join(__dirname, '..', 'auth_info');
+const AUTH_DIR = process.env.AUTH_DIR
+  ? path.resolve(process.env.AUTH_DIR)
+  : path.join(__dirname, '..', 'auth_info');
 const TMP_DIR = path.join(__dirname, '..', 'tmp');
 
 fs.mkdirSync(TMP_DIR, { recursive: true });
@@ -60,6 +63,45 @@ function extractMediaAndCaption(msg) {
 }
 
 let reconnectAttempts = 0;
+let connectionState = 'starting';
+let latestQrAscii = null;
+
+function startHealthServer() {
+  const rawPort = process.env.PORT;
+  if (!rawPort) return null;
+
+  const port = Number.parseInt(rawPort, 10);
+  if (!Number.isFinite(port) || port <= 0) return null;
+
+  const server = http.createServer((req, res) => {
+    if (req.url === '/health') {
+      res.writeHead(200, { 'Content-Type': 'application/json' });
+      res.end(JSON.stringify({ ok: true, whatsapp: connectionState }));
+      return;
+    }
+
+    if (latestQrAscii) {
+      res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' });
+      res.end(
+        `<!doctype html><html><head><meta charset="utf-8"><meta http-equiv="refresh" content="15">` +
+          `<title>WhatsApp Sticker Bot QR</title></head>` +
+          `<body style="background:#111;color:#fff;font-family:system-ui,sans-serif;padding:24px">` +
+          `<p>Scan in WhatsApp &rarr; Linked Devices:</p>` +
+          `<pre style="font:14px/1 monospace;letter-spacing:0">${latestQrAscii}</pre>` +
+          `</body></html>`
+      );
+      return;
+    }
+
+    res.writeHead(200, { 'Content-Type': 'text/plain; charset=utf-8' });
+    res.end(`WhatsApp Sticker Bot status: ${connectionState}\n`);
+  });
+
+  server.listen(port, '0.0.0.0', () => {
+    console.log(`HTTP health server listening on 0.0.0.0:${port}`);
+  });
+  return server;
+}
 
 async function resolveWhatsAppVersion() {
   const waWeb = await fetchLatestWaWebVersion({ timeout: 5000 });
@@ -88,13 +130,21 @@ async function startBot() {
 
   sock.ev.on('connection.update', (update) => {
     const { connection, lastDisconnect, qr } = update;
+    if (connection) {
+      connectionState = connection;
+    }
     if (qr) {
       reconnectAttempts = 0;
-      console.log('\nScan this QR code in WhatsApp -> Linked Devices:\n');
-      qrcode.generate(qr, { small: true });
+      connectionState = 'qr';
+      qrcode.generate(qr, { small: true }, (ascii) => {
+        latestQrAscii = ascii;
+        console.log('\nScan this QR code in WhatsApp -> Linked Devices:\n');
+        console.log(ascii);
+      });
     }
     if (connection === 'open') {
       reconnectAttempts = 0;
+      latestQrAscii = null;
       console.log('Connected to WhatsApp! Send a video with caption "!sticker" (even in "Message yourself").');
     }
     if (connection === 'close') {
@@ -102,6 +152,7 @@ async function startBot() {
       const reason = lastDisconnect?.error?.message || 'unknown';
       const shouldReconnect = statusCode !== DisconnectReason.loggedOut;
       if (!shouldReconnect) {
+        latestQrAscii = null;
         console.log('Logged out. Delete auth_info/ to re-pair.');
         return;
       }
@@ -203,6 +254,8 @@ async function startBot() {
     }
   });
 }
+
+startHealthServer();
 
 startBot().catch((err) => {
   console.error('Fatal startup error:', err);
